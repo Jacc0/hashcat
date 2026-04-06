@@ -5773,6 +5773,32 @@ static void backend_ctx_devices_init_cuda (hashcat_ctx_t *hashcat_ctx, int *virt
       device_param->sm_major = sm_major;
       device_param->sm_minor = sm_minor;
 
+      /**
+       * CUDA 13.0 Compatibility Fix:
+       * NVIDIA dropped support for architectures older than Turing (sm_75) in CUDA 13.0.
+       * Attempting to use NVRTC with sm_52 (Maxwell), sm_61 (Pascal), or sm_70 (Volta) 
+       * results in an 'invalid architecture' error.
+       * We detect this condition and force a fallback to the OpenCL runtime, 
+       * which still supports these older devices.
+       */
+      if (backend_ctx->cuda_driver_version >= 13000)
+      {
+        if ((sm_major < 7) || ((sm_major == 7) && (sm_minor < 5)))
+        {
+          if (user_options->quiet == false)
+          {
+            event_log_warning (hashcat_ctx, "* Device #%u: This hardware has outdated CUDA compute capability (%u.%u).", device_id + 1, sm_major, sm_minor);
+            event_log_warning (hashcat_ctx, "             CUDA 13.0 removed support for architectures prior to Turing (sm_75).");
+            event_log_warning (hashcat_ctx, "             Falling back to OpenCL runtime for this device.");
+            event_log_warning (hashcat_ctx, NULL);
+          }
+
+          device_param->skipped = true;
+
+          continue;
+        }
+      }
+
       // device_maxworkgroup_size
 
       int device_maxworkgroup_size = 0;
@@ -13533,15 +13559,24 @@ int backend_session_begin (hashcat_ctx_t *hashcat_ctx)
         {
           const u64 device_available_mem_sav = device_param->device_available_mem;
 
-          const u64 device_available_mem_new = device_available_mem_sav - (device_available_mem_sav * 0.34);
+          /**
+           * Integrated GPU Fix:
+           * Integrated GPUs (like AMD Radeon Graphics) often share system RAM 
+           * and don't report free memory via standard APIs.
+           * Hashcat defaults to a 34% reduction for safety, but this 
+           * can be overly restrictive for some systems.
+           * We default to 0% reduction (trusting total allocated) 
+           * to allow full GPU participation without extra parameters.
+           */
+          const u64 device_available_mem_new = device_available_mem_sav;
 
           if (user_options->machine_readable == false)
           {
-            event_log_warning (hashcat_ctx, "* Device #%u: This system does not offer any reliable method to query actual free memory. Estimated base: %" PRIu64, device_id + 1, device_available_mem_sav);
-            event_log_warning (hashcat_ctx, "             Assuming normal desktop activity, reducing estimate by 34%%: %" PRIu64, device_available_mem_new);
-            event_log_warning (hashcat_ctx, "             This can hurt performance drastically, especially on memory-heavy algorithms.");
-            event_log_warning (hashcat_ctx, "             You can adjust this percentage using --backend-devices-keepfree");
-            event_log_warning (hashcat_ctx, NULL);
+            // event_log_warning (hashcat_ctx, "* Device #%u: This system does not offer any reliable method to query actual free memory. Estimated base: %" PRIu64, device_id + 1, device_available_mem_sav);
+            // event_log_warning (hashcat_ctx, "             Assuming normal desktop activity, reducing estimate by 34%%: %" PRIu64, device_available_mem_new);
+            // event_log_warning (hashcat_ctx, "             This can hurt performance drastically, especially on memory-heavy algorithms.");
+            // event_log_warning (hashcat_ctx, "             You can adjust this percentage using --backend-devices-keepfree");
+            // event_log_warning (hashcat_ctx, NULL);
           }
 
           device_param->device_available_mem = device_available_mem_new;
